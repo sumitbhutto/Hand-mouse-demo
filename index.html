@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hand mouse demo</title>
+<style>
+:root{--bg:#0b1020;--panel:#141b33;--ink:#eef2ff;--mut:#8b95c9;--acc:#22d3ee;--hot:#ffd84a;--ok:#34d399}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,Segoe UI,Roboto,sans-serif;overflow:hidden;height:100dvh;touch-action:none;user-select:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+header{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 14px;background:var(--panel)}
+h1{font-size:18px;margin:0}
+#status{font-size:14px;color:var(--mut)}
+#status b{color:var(--hot)}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;padding:10px;height:calc(100dvh - 52px)}
+@media(max-width:700px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr)}}
+.card{background:var(--panel);border-radius:14px;padding:12px}
+.card h2{font-size:14px;margin:0 0 8px;color:var(--mut);font-weight:600}
+#btns{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.tgt{height:64px;border-radius:12px;border:2px solid #2a3566;background:#1b2447;color:var(--ink);font:600 15px system-ui;display:grid;place-items:center;transition:background .15s,transform .15s}
+.tgt.hover{border-color:var(--acc)}
+.tgt.hit{background:var(--ok);color:#06281d;transform:scale(.94)}
+#drag-zone{position:relative;height:140px;margin-top:10px;border-radius:12px;background:#10162c;border:2px dashed #2a3566}
+#box{position:absolute;left:20px;top:30px;width:80px;height:80px;border-radius:14px;background:var(--hot);color:#2a2000;display:grid;place-items:center;font-weight:700}
+#box.hover{outline:3px solid var(--acc)}
+#list{height:100%;overflow-y:auto;border-radius:10px}
+#list div{padding:14px 12px;border-bottom:1px solid #222b52}
+#list-card{display:flex;flex-direction:column}
+#list-card #list{flex:1}
+#cam{position:fixed;right:10px;bottom:10px;width:150px;border-radius:12px;overflow:hidden;border:2px solid var(--acc);background:#000;z-index:5}
+#cam video,#cam canvas{width:100%;display:block;transform:scaleX(-1)}
+#cam canvas{position:absolute;inset:0;height:100%}
+#cursor{position:fixed;left:0;top:0;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;border:3px solid var(--acc);background:rgba(34,211,238,.18);pointer-events:none;z-index:9;display:none;transition:width .1s,height .1s,margin .1s,background .1s}
+#cursor.press{width:22px;height:22px;margin:-11px 0 0 -11px;background:var(--hot);border-color:var(--hot)}
+#cursor.scroll{border-color:var(--ok);border-style:dashed}
+#start{position:fixed;inset:0;display:grid;place-items:center;background:rgba(11,16,32,.96);z-index:20;padding:20px;text-align:center}
+#start div{max-width:420px}
+#start h2{font-size:30px;line-height:1.1;margin:0 0 12px}
+#start ul{text-align:left;color:var(--mut);padding-left:20px}
+#start li b{color:var(--ink)}
+#go{margin-top:14px;font:700 18px system-ui;padding:14px 28px;border-radius:12px;border:0;background:var(--acc);color:#04222a}
+#go:focus-visible{outline:3px solid var(--hot)}
+#err{color:#fca5a5;margin-top:12px}
+</style>
+</head>
+<body>
+<header><h1>Hand mouse demo</h1><span id="status">Camera off</span></header>
+<main>
+  <section class="card">
+    <h2>Pinch thumb + index to click</h2>
+    <div id="btns"></div>
+    <h2 style="margin-top:12px">Pinch and hold to drag the yellow box</h2>
+    <div id="drag-zone"><div id="box">Drag</div></div>
+  </section>
+  <section class="card" id="list-card">
+    <h2>Raise index + middle finger, move up/down to scroll</h2>
+    <div id="list"></div>
+  </section>
+</main>
+<div id="cam"><video id="video" playsinline muted></video><canvas id="cv"></canvas></div>
+<div id="cursor"></div>
+<div id="start"><div>
+  <h2>Control the cursor with your finger</h2>
+  <ul>
+    <li><b>Move:</b> point your hand at the camera and move it</li>
+    <li><b>Click:</b> quickly pinch thumb and index finger</li>
+    <li><b>Drag:</b> pinch and hold, move, then open</li>
+    <li><b>Scroll:</b> index + middle finger up, move up or down</li>
+    <li><b>Pause:</b> make a fist</li>
+  </ul>
+  <button id="go">Start camera</button>
+  <div id="err"></div>
+</div></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const status = $('status'), cursor = $('cursor'), video = $('video'), cv = $('cv'), ctx = cv.getContext('2d');
+const box = $('box'), zone = $('drag-zone'), list = $('list');
+
+// demo content
+const labels = ['Play','Like','Save','Share','Next','Stop'];
+$('btns').innerHTML = labels.map(l => `<div class="tgt" data-n="0">${l}</div>`).join('');
+list.innerHTML = Array.from({length:40}, (_, i) => `<div>Row ${i + 1} — scroll me with two fingers</div>`).join('');
+
+// tuning
+const MARGIN = 0.15, SMOOTH = 0.35, PINCH = 0.38, RELEASE = 0.5, HOLD_MS = 350;
+let cx = innerWidth / 2, cy = innerHeight / 2;
+let pinchAt = 0, dragging = false, dragOff = null, scrollRef = null, hoverEl = null;
+let frames = 0, fpsT = performance.now(), fps = 0;
+
+const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const up = lm => [8, 12, 16, 20].map(t => lm[t].y < lm[t - 2].y);
+
+function setHover(el){
+  if (hoverEl === el) return;
+  hoverEl?.classList.remove('hover');
+  hoverEl = el; hoverEl?.classList.add('hover');
+}
+function targetAt(x, y){
+  const el = document.elementFromPoint(x, y);
+  return el?.closest('.tgt, #box') || null;
+}
+function click(x, y){
+  const t = targetAt(x, y);
+  if (!t || t.id === 'box') return;
+  t.dataset.n = +t.dataset.n + 1;
+  t.textContent = `${t.textContent.split(' ×')[0]} ×${t.dataset.n}`;
+  t.classList.add('hit'); setTimeout(() => t.classList.remove('hit'), 250);
+}
+
+function onResults(res){
+  frames++;
+  const now = performance.now();
+  if (now - fpsT > 1000){ fps = frames; frames = 0; fpsT = now; }
+  cv.width = video.videoWidth; cv.height = video.videoHeight;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const hands = res.multiHandLandmarks;
+  if (!hands || !hands.length){
+    status.innerHTML = `<b>No hand</b> · ${fps} fps`;
+    if (dragging){ dragging = false; } pinchAt = 0; scrollRef = null;
+    cursor.className = ''; return;
+  }
+  const lm = hands[0];
+  ctx.fillStyle = '#22d3ee';
+  for (const p of lm){ ctx.beginPath(); ctx.arc(p.x * cv.width, p.y * cv.height, 3, 0, 7); ctx.fill(); }
+
+  const size = d(lm[0], lm[9]) || 1e-6;
+  const f = up(lm);
+  const pinch = d(lm[4], lm[8]) / size;
+  // cursor point: between thumb and index tips (stays still while pinching); mirrored
+  const px = 1 - (lm[4].x + lm[8].x) / 2, py = (lm[4].y + lm[8].y) / 2;
+  const tx = Math.min(Math.max((px - MARGIN) / (1 - 2 * MARGIN), 0), 1) * innerWidth;
+  const ty = Math.min(Math.max((py - MARGIN) / (1 - 2 * MARGIN), 0), 1) * innerHeight;
+  let mode = 'Move';
+
+  if (!f.some(Boolean) && pinch > PINCH){            // fist = pause
+    mode = 'Paused (fist)'; dragging = false; pinchAt = 0; scrollRef = null;
+    cursor.className = '';
+  } else if (f[0] && f[1] && !f[2] && !f[3] && pinch > RELEASE){   // scroll
+    mode = 'Scroll'; cursor.className = 'scroll';
+    const y = (lm[8].y + lm[12].y) / 2;
+    if (scrollRef === null) scrollRef = y;
+    const dy = y - scrollRef;
+    if (Math.abs(dy) > 0.015){ list.scrollTop += dy * 2500; scrollRef = y; }
+  } else {
+    scrollRef = null;
+    cx += (tx - cx) * SMOOTH; cy += (ty - cy) * SMOOTH;
+    if (pinch < PINCH){
+      if (!pinchAt){ pinchAt = now; }
+      cursor.className = 'press';
+      if (!dragging && now - pinchAt > HOLD_MS){
+        const t = targetAt(cx, cy);
+        if (t?.id === 'box'){
+          dragging = true;
+          const r = box.getBoundingClientRect();
+          dragOff = {x: cx - r.left, y: cy - r.top};
+        }
+      }
+      mode = dragging ? 'Dragging' : 'Pinch';
+    } else if (pinch > RELEASE && pinchAt){
+      if (!dragging && now - pinchAt < 600) { click(cx, cy); mode = 'Click!'; }
+      dragging = false; pinchAt = 0; cursor.className = '';
+    }
+    if (dragging){
+      const z = zone.getBoundingClientRect();
+      const x = Math.min(Math.max(cx - dragOff.x - z.left, 0), z.width - box.offsetWidth);
+      const y = Math.min(Math.max(cy - dragOff.y - z.top, 0), z.height - box.offsetHeight);
+      box.style.left = x + 'px'; box.style.top = y + 'px';
+    }
+  }
+  cursor.style.display = 'block';
+  cursor.style.transform = `translate(${cx}px,${cy}px)`;
+  setHover(mode === 'Scroll' ? null : targetAt(cx, cy));
+  status.innerHTML = `<b>${mode}</b> · ${fps} fps`;
+}
+
+$('go').addEventListener('click', async () => {
+  const err = $('err');
+  if (typeof Hands === 'undefined'){ err.textContent = 'Hand-tracking library did not load. Check your internet and reload.'; return; }
+  if (!navigator.mediaDevices?.getUserMedia){
+    err.textContent = 'Camera not available here. Open this file in Chrome or Safari (not inside the chat preview).'; return;
+  }
+  $('go').textContent = 'Loading…';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'user', width: 640, height: 480}});
+    video.srcObject = stream; await video.play();
+  } catch (e){
+    err.textContent = 'Camera blocked: ' + e.message + '. Allow camera access and open this file in a normal browser.';
+    $('go').textContent = 'Start camera'; return;
+  }
+  const hands = new Hands({locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`});
+  hands.setOptions({maxNumHands: 1, modelComplexity: 0, minDetectionConfidence: 0.7, minTrackingConfidence: 0.6});
+  hands.onResults(onResults);
+  status.innerHTML = '<b>Loading hand model…</b>';
+  $('start').style.display = 'none';
+  let busy = false;
+  const loop = async () => {
+    if (!busy && video.readyState >= 2){
+      busy = true;
+      try { await hands.send({image: video}); } catch (e){ status.textContent = 'Tracking error: ' + e.message; }
+      busy = false;
+    }
+    requestAnimationFrame(loop);
+  };
+  loop();
+});
+}
+</script>
+</body>
+</html>
